@@ -191,9 +191,14 @@ class MediaResolverService {
         return ResolvedMediaSource(
           uri: uri,
           isOffline: false,
-          headers: selectedStream == null
-              ? null
-              : streamHeadersToMap(selectedStream.headers),
+          headers: _playbackHeaders(
+            uri,
+            selectedStream == null
+                ? null
+                : streamHeadersToMap(selectedStream.headers),
+            isYoutube: _isYoutubeResolver(parts.pluginId),
+            isYoutubeMusic: parts.pluginId.toLowerCase().endsWith('.ytmusic'),
+          ),
         );
       },
       trackDetails: (_) =>
@@ -232,5 +237,48 @@ class MediaResolverService {
           throw Exception('Unexpected response type: importTracks'),
       ack: () => throw Exception('Unexpected response type: ack'),
     );
+  }
+
+  Map<String, String>? _playbackHeaders(
+    Uri uri,
+    Map<String, String>? supplied, {
+    required bool isYoutube,
+    required bool isYoutubeMusic,
+  }) {
+    final host = uri.host.toLowerCase();
+    final isYoutubeHost = host == 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host == 'youtu.be' ||
+        host == 'googlevideo.com' ||
+        host.endsWith('.googlevideo.com');
+    if (!isYoutube && !isYoutubeHost) return supplied;
+
+    final headers =
+        Map<String, String>.of(supplied ?? const <String, String>{});
+    void setDefault(String name, String value) {
+      if (!headers.keys.any((key) => key.toLowerCase() == name.toLowerCase())) {
+        headers[name] = value;
+      }
+    }
+
+    setDefault(
+      'User-Agent',
+      'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    );
+    setDefault(
+      'Referer',
+      isYoutubeMusic
+          ? 'https://music.youtube.com/'
+          : 'https://www.youtube.com/',
+    );
+    return headers;
+  }
+
+  bool _isYoutubeResolver(String pluginId) {
+    final normalized = pluginId.toLowerCase();
+    return normalized.contains('youtube') ||
+        normalized.endsWith('.ytmusic') ||
+        normalized.endsWith('.ytvideo');
   }
 }

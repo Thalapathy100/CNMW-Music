@@ -55,6 +55,9 @@ class TrackReplacement {
 ///    priority order, stopping at the first near-certain match, a strict
 ///    threshold, a time budget, a shared in-flight search and a small cache.
 class SmartTrackReplacementService {
+  static const String _jioSaavnPluginId =
+      'content-resolver.bloomfactory.jisaavn';
+
   /// Lowest score listed in the dialog.
   static const double listMinConfidence = 0.45;
 
@@ -161,6 +164,46 @@ class SmartTrackReplacementService {
 
     return _inFlight[original.id] ??=
         _searchAuto(original).whenComplete(() => _inFlight.remove(original.id));
+  }
+
+  /// Finds high-confidence alternatives only from JioSaavn, for a failed
+  /// YouTube stream. This avoids changing resolver priority or source choice
+  /// for other playback failures.
+  Future<List<SmartTrackReplacementCandidate>> findJioSaavnFallback(
+    Track original,
+  ) async {
+    if (isLocalMediaId(original.id)) return const [];
+
+    try {
+      final plugins = await _resolverPlugins();
+      final saavn = plugins
+          .where((plugin) => plugin.manifest.id == _jioSaavnPluginId)
+          .toList(growable: false);
+      if (saavn.isEmpty) return const [];
+
+      final target = TrackMatchTarget.fromTrack(original);
+      final queries = _autoResolver
+          .buildTrackQueries(target)
+          .take(_autoQueries)
+          .toList(growable: false);
+      final scored = await _autoResolver
+          .resolveTrack(
+            target: target,
+            pluginIds: [_jioSaavnPluginId],
+            sequential: true,
+            minConfidence: autoMinConfidence,
+            earlyAcceptThreshold: 0.92,
+            excludeTrackIds: {original.id},
+            limit: _autoLimit,
+            queries: queries,
+          )
+          .timeout(_autoBudget, onTimeout: () => const []);
+      return _withNames(scored, saavn);
+    } catch (e) {
+      log('JioSaavn fallback search failed for ${original.id}: $e',
+          name: 'SmartTrackReplacementService');
+      return const [];
+    }
   }
 
   /// Drops the cached result for [trackId], e.g. after none of its

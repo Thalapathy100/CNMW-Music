@@ -128,6 +128,34 @@ void main() {
     expect((await retry).uri.host, 'example.com');
   });
 
+  testWidgets('YouTube stream URLs include request headers for native playback',
+      (tester) async {
+    final db = Completer<Isar>().future;
+    final plugin = _ControlledPlugin();
+    final resolver = MediaResolverService(
+        downloadDao: _NoDownloads(db),
+        settingsDao: _QualitySettings(db),
+        pluginService: plugin);
+    final song = _song('content-resolver.bloomfactory.ytmusic::song');
+    final resolving = resolver.resolve(song);
+    await tester.pump();
+    plugin.requests.single.complete(const PluginResponse.streams([
+      StreamSource(
+        url: 'https://rr1---sn.googlevideo.com/audio',
+        quality: Quality.high,
+        format: 'webm',
+        headers: [('X-Stream', 'plugin')],
+      )
+    ]));
+    await tester.pump();
+
+    final source = await resolving;
+    expect(source.headers, containsPair('X-Stream', 'plugin'));
+    expect(source.headers?['User-Agent'], contains('Mozilla/5.0'));
+    expect(source.headers,
+        containsPair('Referer', 'https://music.youtube.com/'));
+  });
+
   testWidgets(
       'retry attempts are handled once each and switching tracks cancels old retries',
       (tester) async {

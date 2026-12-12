@@ -83,6 +83,7 @@ class BloomeeMusicPlayer extends BaseAudioHandler
   CancelableOperation<(Track, ResolvedMediaSource)>? _preResolveOp;
   CancelableOperation<(Track, ResolvedMediaSource)>? _currentResolveOp;
   bool _isAdvancing = false;
+  final Set<String> _jioSaavnFallbacksInFlight = {};
 
   // ── Preload identity ───────────────────────────────────────────────────────
   String? _preloadedTrackId;
@@ -390,6 +391,12 @@ class BloomeeMusicPlayer extends BaseAudioHandler
         if (engine.recoveryPosition > Duration.zero) {
           _retryPosition = engine.recoveryPosition;
         }
+        if (_isYoutubeTrack(track) &&
+            _errorHandler.categorizeError(error) !=
+                PlayerErrorType.networkDropped) {
+          unawaited(_handleYoutubePlaybackFailure(track, error));
+          return;
+        }
         if (_playRequested) {
           _errorHandler.handleError(
               _errorHandler.categorizeError(error), error, track);
@@ -696,6 +703,10 @@ class BloomeeMusicPlayer extends BaseAudioHandler
 
       if (result is EngineFailure) {
         isResolving.add(false);
+        if (_isYoutubeTrack(resolvedTrack)) {
+          await _handleYoutubePlaybackFailure(resolvedTrack, result.error);
+          return complete();
+        }
         _errorHandler.handleError(
           _errorHandler.categorizeError(result.error),
           result.error.toString(),
@@ -748,6 +759,13 @@ class BloomeeMusicPlayer extends BaseAudioHandler
     try {
       return (track, await _resolver.resolve(track));
     } catch (error, stack) {
+      if (_isYoutubeTrack(track)) {
+        final fallback = await _resolveJioSaavnFallback(track);
+        if (fallback != null) {
+          _adoptReplacement(track, fallback.$1);
+          return (fallback.$1.track, fallback.$2);
+        }
+      }
       if (!await _shouldAutoReplace(track, error)) rethrow;
       for (final candidate in await _replacements.findAutoReplacements(track)) {
         try {
@@ -761,6 +779,93 @@ class BloomeeMusicPlayer extends BaseAudioHandler
       }
       _replacements.forget(track.id);
       Error.throwWithStackTrace(error, stack);
+    }
+  }
+
+  bool _isYoutubeTrack(Track track) {
+    final pluginId = tryParseMediaId(track.id)?.pluginId.toLowerCase();
+    return pluginId != null &&
+        (pluginId.contains('youtube') ||
+            pluginId.endsWith('.ytmusic') ||
+            pluginId.endsWith('.ytvideo'));
+  }
+
+  Future<(SmartTrackReplacementCandidate, ResolvedMediaSource)?>
+      _resolveJioSaavnFallback(Track track) async {
+    for (final candidate
+        in await _replacements.findJioSaavnFallback(track)) {
+      try {
+        return (candidate, await _resolver.resolve(candidate.track));
+      } catch (e) {
+        log('JioSaavn replacement ${candidate.track.id} unplayable: $e',
+            name: 'BloomeeMusicPlayer');
+      }
+    }
+    return null;
+  }
+
+  Future<void> _handleYoutubePlaybackFailure(
+    Track track,
+    Object error,
+  ) async {
+    if (_isDisposed) return;
+    if (!_jioSaavnFallbacksInFlight.add(track.id)) return;
+    isResolving.add(true);
+    try {
+      final fallback = await _resolveJioSaavnFallback(track);
+      if (_isDisposed || _queueManager.currentTrack?.id != track.id) return;
+      if (fallback == null) {
+        _errorHandler.handleError(
+          _errorHandler.categorizeError(error),
+          error.toString(),
+          track,
+          error,
+        );
+        return;
+      }
+
+      final (candidate, source) = fallback;
+      _adoptReplacement(track, candidate);
+      _errorHandler.registerAttempt(candidate.track.id);
+      _updateCurrentTrack(candidate.track);
+      isOffline.add(source.isOffline);
+      isResolving.add(true);
+      final result = await engine.openDirect(
+        source.uri,
+        httpHeaders: source.headers,
+        autoPlay: false,
+        initialPosition: _retryPosition,
+      );
+      if (result is EngineFailure) {
+        _errorHandler.handleError(
+          _errorHandler.categorizeError(result.error),
+          result.error.toString(),
+          candidate.track,
+          result.error,
+        );
+        return;
+      }
+      if (_playRequested) {
+        await engine.play();
+      } else {
+        await engine.pause();
+      }
+      _retryPosition = Duration.zero;
+      _errorHandler.clearError();
+      _preResolveNextTrack();
+    } catch (e, stack) {
+      log('YouTube playback fallback failed for ${track.title}: $e',
+          name: 'BloomeeMusicPlayer', stackTrace: stack);
+      final failedTrack = _queueManager.currentTrack ?? track;
+      _errorHandler.handleError(
+        _errorHandler.categorizeError(e),
+        e.toString(),
+        failedTrack,
+        e,
+      );
+    } finally {
+      if (!_isDisposed) isResolving.add(false);
+      _jioSaavnFallbacksInFlight.remove(track.id);
     }
   }
 
